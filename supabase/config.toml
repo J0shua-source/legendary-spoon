@@ -2,3 +2,12 @@ project_id = "spiquexncflirkbtbprq"
 
 [functions.orchestrate-agents]
 verify_jwt = true
+
+[functions.equity-research-agent]
+verify_jwt = true
+
+[functions.quant-dev-agent]
+verify_jwt = true
+
+[functions.risk-management-agent]
+verify_jwt = true
