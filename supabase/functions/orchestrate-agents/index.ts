@@ -80,9 +80,13 @@ Deno.serve(async (req) => {
       .update({ status: 'researching' })
       .eq('id', session.id);
 
-    // Execute agents sequentially (equity -> quant -> risk) for data flow
+    // Execute agents sequentially with data flow
     let equityResult: any = null;
     let quantResult: any = null;
+    let quantResearchResult: any = null;
+    let fixedIncomeResult: any = null;
+    let forexResult: any = null;
+    let derivativesResult: any = null;
     let riskResult: any = null;
     let pmResult: any = null;
 
@@ -93,8 +97,16 @@ Deno.serve(async (req) => {
       try {
         if (agent === 'equity') {
           equityResult = await executeEquityAgent(session.id, task.id, prompt, supabase, authHeader);
+        } else if (agent === 'fixed_income') {
+          fixedIncomeResult = await executeFixedIncomeAgent(session.id, task.id, prompt, equityResult, supabase, authHeader);
+        } else if (agent === 'forex') {
+          forexResult = await executeForexAgent(session.id, task.id, prompt, equityResult, supabase, authHeader);
+        } else if (agent === 'quant_research') {
+          quantResearchResult = await executeQuantResearchAgent(session.id, task.id, prompt, equityResult, supabase, authHeader);
         } else if (agent === 'quant_dev') {
           quantResult = await executeQuantDevAgent(session.id, task.id, prompt, equityResult, supabase, authHeader);
+        } else if (agent === 'derivatives') {
+          derivativesResult = await executeDerivativesAgent(session.id, task.id, prompt, equityResult, riskResult, supabase, authHeader);
         } else if (agent === 'risk_mgmt') {
           riskResult = await executeRiskAgent(session.id, task.id, prompt, equityResult, quantResult, supabase, authHeader);
         } else if (agent === 'portfolio_manager') {
@@ -124,10 +136,16 @@ Deno.serve(async (req) => {
       session.id, 
       mode, 
       prompt, 
-      equityResult, 
-      quantResult, 
-      riskResult,
-      pmResult,
+      {
+        equity: equityResult,
+        quant: quantResult,
+        quantResearch: quantResearchResult,
+        fixedIncome: fixedIncomeResult,
+        forex: forexResult,
+        derivatives: derivativesResult,
+        risk: riskResult,
+        pm: pmResult
+      },
       supabase
     );
 
@@ -191,13 +209,44 @@ Deno.serve(async (req) => {
 });
 
 function determineAgents(prompt: string, mode: string): string[] {
+  const promptLower = prompt.toLowerCase();
   const agents = ['portfolio_manager', 'equity', 'risk_mgmt'];
   
   if (mode === 'algorithms') {
     agents.push('quant_dev');
+  } else {
+    // Portfolio mode - add quant research for statistical analysis
+    agents.push('quant_research');
   }
 
-  return agents;
+  // Fixed Income - bonds, treasuries, yield
+  if (promptLower.includes('bond') || 
+      promptLower.includes('fixed income') || 
+      promptLower.includes('treasury') ||
+      promptLower.includes('yield') ||
+      promptLower.includes('debt')) {
+    agents.push('fixed_income');
+  }
+
+  // Forex - currency, international, hedging
+  if (promptLower.includes('currency') || 
+      promptLower.includes('forex') || 
+      promptLower.includes('international') ||
+      promptLower.includes('global') ||
+      promptLower.includes('emerging market')) {
+    agents.push('forex');
+  }
+
+  // Derivatives - options, hedging, protection
+  if (promptLower.includes('option') || 
+      promptLower.includes('derivative') || 
+      promptLower.includes('hedge') ||
+      promptLower.includes('protection') ||
+      promptLower.includes('downside')) {
+    agents.push('derivatives');
+  }
+
+  return [...new Set(agents)]; // Remove duplicates
 }
 
 async function executeEquityAgent(
@@ -235,6 +284,83 @@ async function executeQuantDevAgent(
 
   if (error) throw error;
   return data?.codeOutput || null;
+}
+
+async function executeFixedIncomeAgent(
+  sessionId: string,
+  taskId: string,
+  prompt: string,
+  equityData: any,
+  supabase: any,
+  authHeader: string
+): Promise<any> {
+  console.log('Calling fixed-income-agent...');
+  
+  const { data, error } = await supabase.functions.invoke('fixed-income-agent', {
+    body: { sessionId, taskId, prompt, equityData },
+    headers: { Authorization: authHeader }
+  });
+
+  if (error) throw error;
+  return data?.analysis || null;
+}
+
+async function executeForexAgent(
+  sessionId: string,
+  taskId: string,
+  prompt: string,
+  portfolioData: any,
+  supabase: any,
+  authHeader: string
+): Promise<any> {
+  console.log('Calling forex-agent...');
+  
+  const { data, error } = await supabase.functions.invoke('forex-agent', {
+    body: { sessionId, taskId, prompt, portfolioData },
+    headers: { Authorization: authHeader }
+  });
+
+  if (error) throw error;
+  return data?.analysis || null;
+}
+
+async function executeDerivativesAgent(
+  sessionId: string,
+  taskId: string,
+  prompt: string,
+  portfolioData: any,
+  riskData: any,
+  supabase: any,
+  authHeader: string
+): Promise<any> {
+  console.log('Calling derivatives-agent...');
+  
+  const { data, error } = await supabase.functions.invoke('derivatives-agent', {
+    body: { sessionId, taskId, prompt, portfolioData, riskData },
+    headers: { Authorization: authHeader }
+  });
+
+  if (error) throw error;
+  return data?.analysis || null;
+}
+
+async function executeQuantResearchAgent(
+  sessionId: string,
+  taskId: string,
+  prompt: string,
+  equityData: any,
+  supabase: any,
+  authHeader: string
+): Promise<any> {
+  console.log('Calling quant-research-agent...');
+  
+  const { data, error } = await supabase.functions.invoke('quant-research-agent', {
+    body: { sessionId, taskId, prompt, equityData, portfolioData: {} },
+    headers: { Authorization: authHeader }
+  });
+
+  if (error) throw error;
+  return data?.analysis || null;
 }
 
 async function executeRiskAgent(
@@ -342,10 +468,16 @@ async function synthesizeResults(
   sessionId: string,
   mode: string,
   prompt: string,
-  equityResult: any,
-  quantResult: any,
-  riskResult: any,
-  pmResult: any,
+  results: {
+    equity: any;
+    quant: any;
+    quantResearch: any;
+    fixedIncome: any;
+    forex: any;
+    derivatives: any;
+    risk: any;
+    pm: any;
+  },
   supabase: any
 ): Promise<any> {
   // Fetch all completed tasks
@@ -364,34 +496,43 @@ async function synthesizeResults(
   if (mode === 'algorithms') {
     return {
       name: "Claude-Powered Algorithmic Strategy",
-      description: pmResult?.strategy_overview || "Multi-agent algorithmic trading strategy",
+      description: results.pm?.strategy_overview || "Multi-agent algorithmic trading strategy",
       files: {
-        'strategy.py': quantResult?.strategy_code || '# Generated strategy code',
-        'backtest.py': quantResult?.backtest_code || '# Backtesting framework'
+        'strategy.py': results.quant?.strategy_code || '# Generated strategy code',
+        'backtest.py': results.quant?.backtest_code || '# Backtesting framework'
       },
       signals: generateMockSignals(),
       metrics: {
         totalReturn: "15.2%",
         sharpeRatio: "1.85",
-        maxDrawdown: riskResult?.var_estimate || "-8.3%",
+        maxDrawdown: results.risk?.var_estimate || "-8.3%",
         winRate: "68%",
         totalTrades: 47
       },
       chartData: generateMockChartData(),
-      riskAssessment: riskResult || {},
+      riskAssessment: results.risk || {},
       agentConsensus
     };
   } else {
-    const tickers = equityResult?.suggested_tickers || ['AAPL', 'MSFT', 'GOOGL', 'NVDA'];
+    const tickers = results.equity?.suggested_tickers || ['AAPL', 'MSFT', 'GOOGL', 'NVDA'];
+    
+    // Incorporate insights from all agents
+    const description = [
+      results.pm?.strategy_overview,
+      results.fixedIncome ? `Fixed Income: ${results.fixedIncome.bond_allocation}% allocation` : null,
+      results.forex ? `Currency: ${results.forex.recommendation}` : null,
+      results.derivatives ? `Hedging: ${results.derivatives.hedging_approach}` : null,
+      results.quantResearch ? `Diversification Score: ${results.quantResearch.diversification_score}/100` : null
+    ].filter(Boolean).join(' | ');
     
     return {
       name: "Claude-Curated Investment Portfolio",
-      description: pmResult?.strategy_overview || "Multi-agent portfolio analysis",
+      description: description || "Multi-agent portfolio analysis",
       totalValue: 100000,
-      holdings: generateHoldings(tickers, equityResult),
-      riskProfile: riskResult?.risk_level || "moderate",
+      holdings: generateHoldings(tickers, results.equity),
+      riskProfile: results.risk?.risk_level || "moderate",
       expectedReturn: "8-12% annually",
-      diversification: generateDiversification(),
+      diversification: generateDiversification(results.fixedIncome, results.quantResearch),
       agentConsensus
     };
   }
@@ -436,18 +577,31 @@ function generateHoldings(tickers: string[], equityData: any) {
   }));
 }
 
-function generateDiversification() {
+function generateDiversification(fixedIncomeData?: any, quantResearchData?: any) {
+  const equityAllocation = fixedIncomeData?.bond_allocation 
+    ? (100 - fixedIncomeData.bond_allocation) / 100 
+    : 0.70;
+  
+  const bondAllocation = fixedIncomeData?.bond_allocation 
+    ? fixedIncomeData.bond_allocation / 100 
+    : 0.30;
+
   return {
     sectors: [
-      { name: 'Technology', allocation: 0.45 },
-      { name: 'Healthcare', allocation: 0.25 },
-      { name: 'Finance', allocation: 0.20 },
-      { name: 'Energy', allocation: 0.10 }
+      { name: 'Technology', allocation: equityAllocation * 0.45 },
+      { name: 'Healthcare', allocation: equityAllocation * 0.25 },
+      { name: 'Finance', allocation: equityAllocation * 0.20 },
+      { name: 'Bonds', allocation: bondAllocation },
+      { name: 'Energy', allocation: equityAllocation * 0.10 }
     ],
     geography: [
       { region: 'North America', allocation: 0.65 },
       { region: 'Europe', allocation: 0.25 },
       { region: 'Asia', allocation: 0.10 }
+    ],
+    assetClass: [
+      { name: 'Equities', allocation: equityAllocation },
+      { name: 'Fixed Income', allocation: bondAllocation }
     ]
   };
 }

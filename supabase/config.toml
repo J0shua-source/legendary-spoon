@@ -11,3 +11,15 @@ verify_jwt = true
 
 [functions.risk-management-agent]
 verify_jwt = true
+
+[functions.fixed-income-agent]
+verify_jwt = true
+
+[functions.forex-agent]
+verify_jwt = true
+
+[functions.derivatives-agent]
+verify_jwt = true
+
+[functions.quant-research-agent]
+verify_jwt = true
