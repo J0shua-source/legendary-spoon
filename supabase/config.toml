@@ -1,1 +1,4 @@
 project_id = "spiquexncflirkbtbprq"
+
+[functions.orchestrate-agents]
+verify_jwt = true

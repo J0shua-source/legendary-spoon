@@ -7,7 +7,7 @@ import { Button } from "@/components/ui/button";
 const Results = () => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { mode, data } = location.state || {};
+  const { mode, data, sessionId } = location.state || {};
 
   if (!data) {
     navigate("/");
@@ -23,13 +23,23 @@ const Results = () => {
               <h1 className="text-2xl font-bold text-foreground tracking-tight">Alnilam</h1>
               <p className="text-sm text-muted-foreground">Results</p>
             </div>
-            <Button
-              variant="outline"
-              onClick={() => navigate("/")}
-              className="border-border"
-            >
-              New Generation
-            </Button>
+            <div className="flex items-center gap-3">
+              <Button
+                variant="outline"
+                onClick={() => navigate("/")}
+                className="border-border"
+              >
+                New Generation
+              </Button>
+              {sessionId && (
+                <Button
+                  variant="default"
+                  onClick={() => navigate(`/agent-dashboard/${sessionId}`)}
+                >
+                  View Agents
+                </Button>
+              )}
+            </div>
           </div>
         </div>
       </header>
