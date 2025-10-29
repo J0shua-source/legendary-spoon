@@ -41,10 +41,15 @@ Deno.serve(async (req) => {
     console.log('Risk Management Agent assessing:', { sessionId, taskId, prompt });
 
     // Update task status
-    await supabase
+    const { error: updateStartError } = await supabase
       .from('agent_tasks')
       .update({ status: 'in_progress', started_at: new Date().toISOString() })
       .eq('id', taskId);
+
+    if (updateStartError) {
+      console.error('Failed to update task to in_progress:', updateStartError);
+      throw new Error(`Task status update failed: ${updateStartError.message}`);
+    }
 
     // Fetch market volatility data
     let volatilityData = {};
@@ -56,7 +61,7 @@ Deno.serve(async (req) => {
     const riskAnalysis = await analyzeRiskWithClaude(prompt, equityData, strategyData, volatilityData);
 
     // Update task with results
-    await supabase
+    const { error: updateCompleteError } = await supabase
       .from('agent_tasks')
       .update({
         status: 'completed',
@@ -66,6 +71,11 @@ Deno.serve(async (req) => {
         completed_at: new Date().toISOString()
       })
       .eq('id', taskId);
+
+    if (updateCompleteError) {
+      console.error('Failed to update task to completed:', updateCompleteError);
+      // Don't throw here since analysis succeeded - just log the error
+    }
 
     return new Response(JSON.stringify({ success: true, riskAnalysis }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' }

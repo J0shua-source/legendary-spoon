@@ -1,48 +1,115 @@
 import { useEffect, useState } from "react";
 import { Progress } from "@/components/ui/progress";
+import { supabase } from "@/integrations/supabase/client";
 
 interface LoadingProgressProps {
   mode: 'algorithms' | 'portfolios';
+  sessionId?: string;
 }
 
-const algorithmStages = [
-  { progress: 15, message: "Intent Analysis Agent: Parsing your trading concept and requirements..." },
-  { progress: 30, message: "Strategy Architect Agent: Designing overall strategy logic and flow..." },
-  { progress: 45, message: "Risk Management Agent: Implementing position sizing and risk controls..." },
-  { progress: 60, message: "Quantitative Research Agent: Validating mathematical soundness and indicators..." },
-  { progress: 75, message: "Code Generation Agent: Writing production-ready Python implementation..." },
-  { progress: 90, message: "Validation Agent: Running backtests and performance analysis..." },
-  { progress: 100, message: "Finalizing strategy and generating comprehensive results..." }
-];
+// Map session status to progress stages
+const STATUS_STAGES: Record<string, { progress: number; stage: string }> = {
+  initializing: { progress: 5, stage: "Initializing" },
+  researching: { progress: 35, stage: "Research Phase" },
+  analyzing: { progress: 70, stage: "Analysis Phase" },
+  finalizing: { progress: 90, stage: "Finalizing" },
+  completed: { progress: 100, stage: "Complete" },
+  failed: { progress: 0, stage: "Failed" }
+};
 
-const portfolioStages = [
-  { progress: 15, message: "Research Agent: Analyzing investment themes and market context..." },
-  { progress: 30, message: "Technical Agent: Evaluating price action and momentum signals..." },
-  { progress: 50, message: "Fundamental Agent: Assessing company financials and valuations..." },
-  { progress: 70, message: "Risk Assessment Agent: Calculating correlations and stress scenarios..." },
-  { progress: 85, message: "Portfolio Construction Agent: Optimizing allocations and diversification..." },
-  { progress: 100, message: "Finalizing portfolio with comprehensive analytics..." }
-];
+const STAGE_MESSAGES: Record<string, string> = {
+  initializing: "Setting up multi-agent system and determining required analyses...",
+  researching: "Equity, Macro, Sentiment, Crypto, and Fundamental agents analyzing markets in parallel...",
+  analyzing: "Valuation, Quantitative, and Risk agents synthesizing insights...",
+  finalizing: "Portfolio Manager making final investment recommendations...",
+  completed: "Analysis complete! Preparing your results...",
+  failed: "An error occurred during analysis. Please try again."
+};
 
-export const LoadingProgress = ({ mode }: LoadingProgressProps) => {
-  const [currentStage, setCurrentStage] = useState(0);
-  const stages = mode === 'algorithms' ? algorithmStages : portfolioStages;
+export const LoadingProgress = ({ mode, sessionId }: LoadingProgressProps) => {
+  const [sessionStatus, setSessionStatus] = useState<string>('initializing');
+  const [completedTasksCount, setCompletedTasksCount] = useState(0);
+  const [totalTasksCount, setTotalTasksCount] = useState(0);
 
   useEffect(() => {
-    const interval = setInterval(() => {
-      setCurrentStage((prev) => {
-        if (prev < stages.length - 1) {
-          return prev + 1;
+    if (!sessionId) {
+      // No session ID - use legacy fake progress
+      return;
+    }
+
+    const fetchData = async () => {
+      // Fetch session status
+      const { data: sessionData } = await supabase
+        .from('agent_sessions')
+        .select('status')
+        .eq('id', sessionId)
+        .single();
+
+      if (sessionData) {
+        setSessionStatus(sessionData.status);
+      }
+
+      // Fetch task counts
+      const { data: tasksData } = await supabase
+        .from('agent_tasks')
+        .select('status')
+        .eq('session_id', sessionId);
+
+      if (tasksData) {
+        setTotalTasksCount(tasksData.length);
+        setCompletedTasksCount(tasksData.filter(t => t.status === 'completed').length);
+      }
+    };
+
+    fetchData();
+
+    // Subscribe to real-time updates
+    const channel = supabase
+      .channel(`loading-progress-${sessionId}`)
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'agent_sessions',
+          filter: `id=eq.${sessionId}`
+        },
+        () => {
+          fetchData();
         }
-        return prev;
-      });
-    }, 3000);
+      )
+      .on(
+        'postgres_changes',
+        {
+          event: '*',
+          schema: 'public',
+          table: 'agent_tasks',
+          filter: `session_id=eq.${sessionId}`
+        },
+        () => {
+          fetchData();
+        }
+      )
+      .subscribe();
 
-    return () => clearInterval(interval);
-  }, [stages.length]);
+    return () => {
+      supabase.removeChannel(channel);
+    };
+  }, [sessionId]);
 
-  const currentProgress = stages[currentStage].progress;
-  const currentMessage = stages[currentStage].message;
+  const currentStageInfo = STATUS_STAGES[sessionStatus] || STATUS_STAGES.initializing;
+  const currentMessage = STAGE_MESSAGES[sessionStatus] || STAGE_MESSAGES.initializing;
+
+  // Calculate detailed progress within stage based on completed tasks
+  let detailedProgress = currentStageInfo.progress;
+  if (totalTasksCount > 0 && sessionStatus !== 'completed') {
+    const taskProgress = (completedTasksCount / totalTasksCount) * 100;
+    // Blend task progress with stage progress for smoother updates
+    detailedProgress = Math.min(
+      currentStageInfo.progress + (taskProgress * 0.2),
+      currentStageInfo.progress + 20
+    );
+  }
 
   return (
     <div className="fixed inset-0 bg-background flex items-center justify-center z-50">
@@ -57,17 +124,25 @@ export const LoadingProgress = ({ mode }: LoadingProgressProps) => {
         </div>
 
         <div className="space-y-6">
-          <Progress value={currentProgress} className="h-2" />
+          <Progress value={detailedProgress} className="h-2" />
 
           <div className="min-h-[60px] flex items-center justify-center">
             <p className="text-sm text-foreground text-center leading-relaxed">
-              {currentMessage}
+              <span className="font-semibold">{currentStageInfo.stage}:</span> {currentMessage}
             </p>
           </div>
 
-          <div className="text-center text-xs text-muted-foreground">
-            {currentProgress}% Complete
-          </div>
+          {totalTasksCount > 0 && (
+            <div className="text-center text-xs text-muted-foreground">
+              {completedTasksCount} of {totalTasksCount} agents completed • {Math.round(detailedProgress)}% Complete
+            </div>
+          )}
+
+          {totalTasksCount === 0 && (
+            <div className="text-center text-xs text-muted-foreground">
+              {Math.round(detailedProgress)}% Complete
+            </div>
+          )}
         </div>
       </div>
     </div>

@@ -9,12 +9,12 @@ const ANTHROPIC_API_KEY = Deno.env.get('ANTHROPIC_API_KEY');
 
 const PORTFOLIO_MANAGER_PROMPT = `You are the Portfolio Manager at a hedge fund. Your role is to:
 1. Analyze user investment requests and determine strategy
-2. Coordinate with specialist teams (Equity, Quant Dev, Risk Management)
+2. Coordinate with specialist teams (Equity, Macro, Sentiment, Crypto, Fundamental, Valuation, Quant, Risk)
 3. Make final investment decisions based on team recommendations
 4. Synthesize diverse perspectives into cohesive portfolios/strategies
-5. Balance risk-adjusted returns with diversification
+5. Balance risk-adjusted returns with diversification considering macroeconomic conditions
 
-Be decisive, prudent, and data-driven. Consider market conditions and risk factors.`;
+Be decisive, prudent, and data-driven. Consider market conditions, macro environment, sentiment, and risk factors.`;
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') {
@@ -74,74 +74,160 @@ Deno.serve(async (req) => {
 
     if (tasksError) throw tasksError;
 
-    // Update session status
-    await supabase
+    // Create task map for easy lookup
+    const taskMap = new Map(tasks.map(t => [t.agent_type, t]));
+
+    // Update session status to researching
+    const { error: researchingError } = await supabase
       .from('agent_sessions')
       .update({ status: 'researching' })
       .eq('id', session.id);
 
-    // Execute agents sequentially with data flow
-    let equityResult: any = null;
-    let quantResult: any = null;
-    let quantResearchResult: any = null;
-    let fixedIncomeResult: any = null;
-    let forexResult: any = null;
-    let derivativesResult: any = null;
-    let riskResult: any = null;
-    let pmResult: any = null;
-
-    for (const agent of agentsToActivate) {
-      const task = tasks.find(t => t.agent_type === agent);
-      if (!task) continue;
-
-      try {
-        if (agent === 'equity') {
-          equityResult = await executeEquityAgent(session.id, task.id, prompt, supabase, authHeader);
-        } else if (agent === 'fixed_income') {
-          fixedIncomeResult = await executeFixedIncomeAgent(session.id, task.id, prompt, equityResult, supabase, authHeader);
-        } else if (agent === 'forex') {
-          forexResult = await executeForexAgent(session.id, task.id, prompt, equityResult, supabase, authHeader);
-        } else if (agent === 'quant_research') {
-          quantResearchResult = await executeQuantResearchAgent(session.id, task.id, prompt, equityResult, supabase, authHeader);
-        } else if (agent === 'quant_dev') {
-          quantResult = await executeQuantDevAgent(session.id, task.id, prompt, equityResult, supabase, authHeader);
-        } else if (agent === 'derivatives') {
-          derivativesResult = await executeDerivativesAgent(session.id, task.id, prompt, equityResult, riskResult, supabase, authHeader);
-        } else if (agent === 'risk_mgmt') {
-          riskResult = await executeRiskAgent(session.id, task.id, prompt, equityResult, quantResult, supabase, authHeader);
-        } else if (agent === 'portfolio_manager') {
-          pmResult = await executePortfolioManager(session.id, task.id, prompt, mode, supabase);
-        }
-      } catch (error: any) {
-        console.error(`Agent ${agent} failed:`, error);
-        await supabase
-          .from('agent_tasks')
-          .update({
-            status: 'failed',
-            output_data: { error: error?.message || 'Unknown error' },
-            completed_at: new Date().toISOString()
-          })
-          .eq('id', task.id);
-      }
+    if (researchingError) {
+      console.error('Failed to update session status to researching:', researchingError);
     }
 
-    // Update to analyzing
-    await supabase
+    // ===== STAGE 1: RESEARCH - All run in parallel =====
+    console.log('Starting Stage 1: Research (parallel)');
+    const stage1Agents = ['equity', 'macro', 'sentiment', 'crypto', 'fundamental'].filter(a => agentsToActivate.includes(a));
+
+    const stage1Results = await Promise.allSettled(
+      stage1Agents.map(agent => {
+        const task = taskMap.get(agent);
+        if (!task) return Promise.resolve(null);
+
+        switch (agent) {
+          case 'equity':
+            return executeEquityAgent(session.id, task.id, prompt, supabase, authHeader);
+          case 'macro':
+            return executeMacroAgent(session.id, task.id, prompt, supabase, authHeader);
+          case 'sentiment':
+            return executeSentimentAgent(session.id, task.id, prompt, null, supabase, authHeader);
+          case 'crypto':
+            return executeCryptoAgent(session.id, task.id, prompt, null, supabase, authHeader);
+          case 'fundamental':
+            return executeFundamentalAgent(session.id, task.id, prompt, null, supabase, authHeader);
+          default:
+            return Promise.resolve(null);
+        }
+      })
+    );
+
+    // Helper function to safely extract results by agent type
+    const getStageResult = (agents: string[], results: PromiseSettledResult<any>[], agentType: string): any => {
+      const index = agents.indexOf(agentType);
+      return index >= 0 ? getResult(results[index]) : null;
+    };
+
+    // Extract results from Stage 1
+    const equityResult = getStageResult(stage1Agents, stage1Results, 'equity');
+    const macroResult = getStageResult(stage1Agents, stage1Results, 'macro');
+    const sentimentResult = getStageResult(stage1Agents, stage1Results, 'sentiment');
+    const cryptoResult = getStageResult(stage1Agents, stage1Results, 'crypto');
+    const fundamentalResult = getStageResult(stage1Agents, stage1Results, 'fundamental');
+
+    // Update status to analyzing
+    const { error: analyzingError } = await supabase
       .from('agent_sessions')
       .update({ status: 'analyzing' })
       .eq('id', session.id);
 
-    // Synthesize results
+    if (analyzingError) {
+      console.error('Failed to update session status to analyzing:', analyzingError);
+    }
+
+    // ===== STAGE 2: ANALYSIS - Depends on Stage 1, run in parallel =====
+    console.log('Starting Stage 2: Analysis (parallel)');
+    const stage2Agents = ['valuation', 'quant_research', 'fixed_income', 'forex'].filter(a => agentsToActivate.includes(a));
+
+    const stage2Results = await Promise.allSettled(
+      stage2Agents.map(agent => {
+        const task = taskMap.get(agent);
+        if (!task) return Promise.resolve(null);
+
+        switch (agent) {
+          case 'valuation':
+            return executeValuationAgent(session.id, task.id, prompt, equityResult, fundamentalResult, supabase, authHeader);
+          case 'quant_research':
+            return executeQuantResearchAgent(session.id, task.id, prompt, equityResult, supabase, authHeader);
+          case 'fixed_income':
+            return executeFixedIncomeAgent(session.id, task.id, prompt, equityResult, supabase, authHeader);
+          case 'forex':
+            return executeForexAgent(session.id, task.id, prompt, equityResult, supabase, authHeader);
+          default:
+            return Promise.resolve(null);
+        }
+      })
+    );
+
+    // Extract results from Stage 2
+    const valuationResult = getStageResult(stage2Agents, stage2Results, 'valuation');
+    const quantResearchResult = getStageResult(stage2Agents, stage2Results, 'quant_research');
+    const fixedIncomeResult = getStageResult(stage2Agents, stage2Results, 'fixed_income');
+    const forexResult = getStageResult(stage2Agents, stage2Results, 'forex');
+
+    // ===== STAGE 3: SYNTHESIS - Depends on Stage 2, run in parallel =====
+    console.log('Starting Stage 3: Synthesis (parallel)');
+    const stage3Agents = ['quant_dev', 'derivatives', 'risk_mgmt'].filter(a => agentsToActivate.includes(a));
+
+    const stage3Results = await Promise.allSettled(
+      stage3Agents.map(agent => {
+        const task = taskMap.get(agent);
+        if (!task) return Promise.resolve(null);
+
+        switch (agent) {
+          case 'quant_dev':
+            return executeQuantDevAgent(session.id, task.id, prompt, equityResult, supabase, authHeader);
+          case 'derivatives':
+            return executeDerivativesAgent(session.id, task.id, prompt, equityResult, null, supabase, authHeader);
+          case 'risk_mgmt':
+            return executeRiskAgent(session.id, task.id, prompt, equityResult, quantResearchResult, supabase, authHeader);
+          default:
+            return Promise.resolve(null);
+        }
+      })
+    );
+
+    // Extract results from Stage 3
+    const quantResult = getStageResult(stage3Agents, stage3Results, 'quant_dev');
+    const derivativesResult = getStageResult(stage3Agents, stage3Results, 'derivatives');
+    const riskResult = getStageResult(stage3Agents, stage3Results, 'risk_mgmt');
+
+    // ===== STAGE 4: FINALIZATION - Portfolio Manager =====
+    console.log('Starting Stage 4: Finalization');
+    const { error: finalizingError } = await supabase
+      .from('agent_sessions')
+      .update({ status: 'finalizing' })
+      .eq('id', session.id);
+
+    if (finalizingError) {
+      console.error('Failed to update session status to finalizing:', finalizingError);
+    }
+
+    let pmResult: any = null;
+    if (agentsToActivate.includes('portfolio_manager')) {
+      const pmTask = taskMap.get('portfolio_manager');
+      if (pmTask) {
+        pmResult = await executePortfolioManager(session.id, pmTask.id, prompt, mode, supabase);
+      }
+    }
+
+    // Synthesize all results
     const synthesis = await synthesizeResults(
-      session.id, 
-      mode, 
-      prompt, 
+      session.id,
+      mode,
+      prompt,
       {
         equity: equityResult,
-        quant: quantResult,
+        macro: macroResult,
+        sentiment: sentimentResult,
+        crypto: cryptoResult,
+        fundamental: fundamentalResult,
+        valuation: valuationResult,
         quantResearch: quantResearchResult,
         fixedIncome: fixedIncomeResult,
         forex: forexResult,
+        quant: quantResult,
         derivatives: derivativesResult,
         risk: riskResult,
         pm: pmResult
@@ -149,15 +235,9 @@ Deno.serve(async (req) => {
       supabase
     );
 
-    // Update to finalizing
-    await supabase
-      .from('agent_sessions')
-      .update({ status: 'finalizing' })
-      .eq('id', session.id);
-
     // Store final output
     if (mode === 'algorithms') {
-      await supabase
+      const { error: strategyInsertError } = await supabase
         .from('strategy_outputs')
         .insert({
           session_id: session.id,
@@ -170,8 +250,12 @@ Deno.serve(async (req) => {
           risk_assessment: synthesis.riskAssessment,
           agent_consensus: synthesis.agentConsensus
         });
+
+      if (strategyInsertError) {
+        console.error('Failed to insert strategy output:', strategyInsertError);
+      }
     } else {
-      await supabase
+      const { error: portfolioInsertError } = await supabase
         .from('portfolio_outputs')
         .insert({
           session_id: session.id,
@@ -184,17 +268,25 @@ Deno.serve(async (req) => {
           diversification: synthesis.diversification,
           agent_consensus: synthesis.agentConsensus
         });
+
+      if (portfolioInsertError) {
+        console.error('Failed to insert portfolio output:', portfolioInsertError);
+      }
     }
 
     // Mark completed
-    await supabase
+    const { error: completedError } = await supabase
       .from('agent_sessions')
       .update({ status: 'completed', completed_at: new Date().toISOString() })
       .eq('id', session.id);
 
-    return new Response(JSON.stringify({ 
+    if (completedError) {
+      console.error('Failed to update session status to completed:', completedError);
+    }
+
+    return new Response(JSON.stringify({
       session_id: session.id,
-      data: synthesis 
+      data: synthesis
     }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' }
     });
@@ -208,38 +300,102 @@ Deno.serve(async (req) => {
   }
 });
 
+// Helper function to extract results from Promise.allSettled
+function getResult(settledResult: PromiseSettledResult<any> | undefined): any {
+  if (!settledResult) return null;
+  if (settledResult.status === 'fulfilled') return settledResult.value;
+  console.error('Agent failed:', settledResult.reason);
+  return null;
+}
+
 function determineAgents(prompt: string, mode: string): string[] {
   const promptLower = prompt.toLowerCase();
-  const agents = ['portfolio_manager', 'equity', 'risk_mgmt'];
-  
+
+  // Always activated agents
+  const agents = ['portfolio_manager', 'equity', 'macro', 'sentiment', 'risk_mgmt'];
+
+  // Mode-specific agents
   if (mode === 'algorithms') {
     agents.push('quant_dev');
   } else {
-    // Portfolio mode - add quant research for statistical analysis
-    agents.push('quant_research');
+    // Portfolio mode - add analysis agents
+    agents.push('quant_research', 'fundamental', 'valuation');
   }
 
-  // Fixed Income - bonds, treasuries, yield
-  if (promptLower.includes('bond') || 
-      promptLower.includes('fixed income') || 
+  // Keyword-triggered agents
+
+  // Macro (always included but listed for completeness)
+  if (promptLower.includes('economy') ||
+      promptLower.includes('inflation') ||
+      promptLower.includes('gdp') ||
+      promptLower.includes('fed') ||
+      promptLower.includes('recession') ||
+      promptLower.includes('interest rate')) {
+    // Already included
+  }
+
+  // Sentiment (always included but listed for completeness)
+  if (promptLower.includes('news') ||
+      promptLower.includes('sentiment') ||
+      promptLower.includes('market mood') ||
+      promptLower.includes('social media') ||
+      promptLower.includes('buzz')) {
+    // Already included
+  }
+
+  // Crypto
+  if (promptLower.includes('bitcoin') ||
+      promptLower.includes('crypto') ||
+      promptLower.includes('ethereum') ||
+      promptLower.includes('blockchain') ||
+      promptLower.includes('defi') ||
+      promptLower.includes('web3')) {
+    agents.push('crypto');
+  }
+
+  // Fundamental (portfolio mode already includes, but can be explicitly triggered)
+  if (promptLower.includes('financials') ||
+      promptLower.includes('earnings') ||
+      promptLower.includes('revenue') ||
+      promptLower.includes('balance sheet') ||
+      promptLower.includes('cash flow')) {
+    if (!agents.includes('fundamental')) {
+      agents.push('fundamental');
+    }
+  }
+
+  // Valuation (portfolio mode already includes, but can be explicitly triggered)
+  if (promptLower.includes('valuation') ||
+      promptLower.includes('overvalued') ||
+      promptLower.includes('undervalued') ||
+      promptLower.includes('fair value') ||
+      promptLower.includes('price target')) {
+    if (!agents.includes('valuation')) {
+      agents.push('valuation');
+    }
+  }
+
+  // Fixed Income
+  if (promptLower.includes('bond') ||
+      promptLower.includes('fixed income') ||
       promptLower.includes('treasury') ||
       promptLower.includes('yield') ||
       promptLower.includes('debt')) {
     agents.push('fixed_income');
   }
 
-  // Forex - currency, international, hedging
-  if (promptLower.includes('currency') || 
-      promptLower.includes('forex') || 
+  // Forex
+  if (promptLower.includes('currency') ||
+      promptLower.includes('forex') ||
       promptLower.includes('international') ||
       promptLower.includes('global') ||
       promptLower.includes('emerging market')) {
     agents.push('forex');
   }
 
-  // Derivatives - options, hedging, protection
-  if (promptLower.includes('option') || 
-      promptLower.includes('derivative') || 
+  // Derivatives
+  if (promptLower.includes('option') ||
+      promptLower.includes('derivative') ||
       promptLower.includes('hedge') ||
       promptLower.includes('protection') ||
       promptLower.includes('downside')) {
@@ -249,22 +405,161 @@ function determineAgents(prompt: string, mode: string): string[] {
   return [...new Set(agents)]; // Remove duplicates
 }
 
+// ===== AGENT EXECUTOR FUNCTIONS =====
+
 async function executeEquityAgent(
-  sessionId: string, 
-  taskId: string, 
+  sessionId: string,
+  taskId: string,
   prompt: string,
   supabase: any,
   authHeader: string
 ): Promise<any> {
-  console.log('Calling equity-research-agent...');
-  
-  const { data, error } = await supabase.functions.invoke('equity-research-agent', {
-    body: { sessionId, taskId, prompt },
-    headers: { Authorization: authHeader }
-  });
+  try {
+    console.log('Calling equity-research-agent...');
 
-  if (error) throw error;
-  return data?.analysis || null;
+    const { data, error } = await supabase.functions.invoke('equity-research-agent', {
+      body: { sessionId, taskId, prompt },
+      headers: { Authorization: authHeader }
+    });
+
+    if (error) throw error;
+    return data?.analysis || null;
+  } catch (error: any) {
+    console.error('Equity agent execution failed:', error);
+    await supabase
+      .from('agent_tasks')
+      .update({ status: 'failed', error_message: error.message })
+      .eq('id', taskId);
+    return null;
+  }
+}
+
+async function executeMacroAgent(
+  sessionId: string,
+  taskId: string,
+  prompt: string,
+  supabase: any,
+  authHeader: string
+): Promise<any> {
+  try {
+    console.log('Calling macro-agent...');
+
+    const { data, error } = await supabase.functions.invoke('macro-agent', {
+      body: { sessionId, taskId, prompt },
+      headers: { Authorization: authHeader }
+    });
+
+    if (error) throw error;
+    return data?.analysis || null;
+  } catch (error: any) {
+    console.error('Macro agent execution failed:', error);
+    await supabase
+      .from('agent_tasks')
+      .update({ status: 'failed', error_message: error.message })
+      .eq('id', taskId);
+    return null;
+  }
+}
+
+async function executeSentimentAgent(
+  sessionId: string,
+  taskId: string,
+  prompt: string,
+  equityResult: any,
+  supabase: any,
+  authHeader: string
+): Promise<any> {
+  try {
+    console.log('Calling sentiment-agent...');
+
+    const { data, error } = await supabase.functions.invoke('sentiment-agent', {
+      body: { sessionId, taskId, prompt, equityResult },
+      headers: { Authorization: authHeader }
+    });
+
+    if (error) throw error;
+    return data?.analysis || null;
+  } catch (error: any) {
+    console.error('Sentiment agent execution failed:', error);
+    await supabase.from('agent_tasks').update({ status: 'failed', error_message: error.message }).eq('id', taskId);
+    return null;
+  }
+}
+
+async function executeCryptoAgent(
+  sessionId: string,
+  taskId: string,
+  prompt: string,
+  equityResult: any,
+  supabase: any,
+  authHeader: string
+): Promise<any> {
+  try {
+    console.log('Calling crypto-agent...');
+
+    const { data, error } = await supabase.functions.invoke('crypto-agent', {
+      body: { sessionId, taskId, prompt, equityResult },
+      headers: { Authorization: authHeader }
+    });
+
+    if (error) throw error;
+    return data?.analysis || null;
+  } catch (error: any) {
+    console.error('Crypto agent execution failed:', error);
+    await supabase.from('agent_tasks').update({ status: 'failed', error_message: error.message }).eq('id', taskId);
+    return null;
+  }
+}
+
+async function executeFundamentalAgent(
+  sessionId: string,
+  taskId: string,
+  prompt: string,
+  equityResult: any,
+  supabase: any,
+  authHeader: string
+): Promise<any> {
+  try {
+    console.log('Calling fundamental-agent...');
+
+    const { data, error } = await supabase.functions.invoke('fundamental-agent', {
+      body: { sessionId, taskId, prompt, equityResult },
+      headers: { Authorization: authHeader }
+    });
+
+    if (error) throw error;
+    return data?.analysis || null;
+  } catch (error: any) {
+    console.error('Fundamental agent execution failed:', error);
+    await supabase.from('agent_tasks').update({ status: 'failed', error_message: error.message }).eq('id', taskId);
+    return null;
+  }
+}
+
+async function executeValuationAgent(
+  sessionId: string,
+  taskId: string,
+  prompt: string,
+  equityResult: any,
+  fundamentalResult: any,
+  supabase: any,
+  authHeader: string
+): Promise<any> {
+  try {
+    console.log('Calling valuation-agent...');
+
+    const { data, error } = await supabase.functions.invoke('valuation-agent', {
+      body: { sessionId, taskId, prompt, equityResult, fundamentalResult },
+      headers: { Authorization: authHeader }
+    });
+
+    if (error) throw error;
+    return data?.analysis || null;
+  } catch (error: any) {
+    console.error('Valuation agent execution failed:', error);
+    await supabase.from('agent_tasks').update({ status: 'failed', error_message: error.message }).eq('id', taskId);
+    return null;
+  }
 }
 
 async function executeQuantDevAgent(
@@ -275,15 +570,21 @@ async function executeQuantDevAgent(
   supabase: any,
   authHeader: string
 ): Promise<any> {
-  console.log('Calling quant-dev-agent...');
-  
-  const { data, error } = await supabase.functions.invoke('quant-dev-agent', {
-    body: { sessionId, taskId, prompt, equityData },
-    headers: { Authorization: authHeader }
-  });
+  try {
+    console.log('Calling quant-dev-agent...');
 
-  if (error) throw error;
-  return data?.codeOutput || null;
+    const { data, error } = await supabase.functions.invoke('quant-dev-agent', {
+      body: { sessionId, taskId, prompt, equityData },
+      headers: { Authorization: authHeader }
+    });
+
+    if (error) throw error;
+    return data?.codeOutput || null;
+  } catch (error: any) {
+    console.error('Quant dev agent execution failed:', error);
+    await supabase.from('agent_tasks').update({ status: 'failed', error_message: error.message }).eq('id', taskId);
+    return null;
+  }
 }
 
 async function executeFixedIncomeAgent(
@@ -294,15 +595,21 @@ async function executeFixedIncomeAgent(
   supabase: any,
   authHeader: string
 ): Promise<any> {
-  console.log('Calling fixed-income-agent...');
-  
-  const { data, error } = await supabase.functions.invoke('fixed-income-agent', {
-    body: { sessionId, taskId, prompt, equityData },
-    headers: { Authorization: authHeader }
-  });
+  try {
+    console.log('Calling fixed-income-agent...');
 
-  if (error) throw error;
-  return data?.analysis || null;
+    const { data, error } = await supabase.functions.invoke('fixed-income-agent', {
+      body: { sessionId, taskId, prompt, equityData },
+      headers: { Authorization: authHeader }
+    });
+
+    if (error) throw error;
+    return data?.analysis || null;
+  } catch (error: any) {
+    console.error('Fixed income agent execution failed:', error);
+    await supabase.from('agent_tasks').update({ status: 'failed', error_message: error.message }).eq('id', taskId);
+    return null;
+  }
 }
 
 async function executeForexAgent(
@@ -313,15 +620,21 @@ async function executeForexAgent(
   supabase: any,
   authHeader: string
 ): Promise<any> {
-  console.log('Calling forex-agent...');
-  
-  const { data, error } = await supabase.functions.invoke('forex-agent', {
-    body: { sessionId, taskId, prompt, portfolioData },
-    headers: { Authorization: authHeader }
-  });
+  try {
+    console.log('Calling forex-agent...');
 
-  if (error) throw error;
-  return data?.analysis || null;
+    const { data, error } = await supabase.functions.invoke('forex-agent', {
+      body: { sessionId, taskId, prompt, portfolioData },
+      headers: { Authorization: authHeader }
+    });
+
+    if (error) throw error;
+    return data?.analysis || null;
+  } catch (error: any) {
+    console.error('Forex agent execution failed:', error);
+    await supabase.from('agent_tasks').update({ status: 'failed', error_message: error.message }).eq('id', taskId);
+    return null;
+  }
 }
 
 async function executeDerivativesAgent(
@@ -333,15 +646,21 @@ async function executeDerivativesAgent(
   supabase: any,
   authHeader: string
 ): Promise<any> {
-  console.log('Calling derivatives-agent...');
-  
-  const { data, error } = await supabase.functions.invoke('derivatives-agent', {
-    body: { sessionId, taskId, prompt, portfolioData, riskData },
-    headers: { Authorization: authHeader }
-  });
+  try {
+    console.log('Calling derivatives-agent...');
 
-  if (error) throw error;
-  return data?.analysis || null;
+    const { data, error } = await supabase.functions.invoke('derivatives-agent', {
+      body: { sessionId, taskId, prompt, portfolioData, riskData },
+      headers: { Authorization: authHeader }
+    });
+
+    if (error) throw error;
+    return data?.analysis || null;
+  } catch (error: any) {
+    console.error('Derivatives agent execution failed:', error);
+    await supabase.from('agent_tasks').update({ status: 'failed', error_message: error.message }).eq('id', taskId);
+    return null;
+  }
 }
 
 async function executeQuantResearchAgent(
@@ -352,15 +671,21 @@ async function executeQuantResearchAgent(
   supabase: any,
   authHeader: string
 ): Promise<any> {
-  console.log('Calling quant-research-agent...');
-  
-  const { data, error } = await supabase.functions.invoke('quant-research-agent', {
-    body: { sessionId, taskId, prompt, equityData, portfolioData: {} },
-    headers: { Authorization: authHeader }
-  });
+  try {
+    console.log('Calling quant-research-agent...');
 
-  if (error) throw error;
-  return data?.analysis || null;
+    const { data, error } = await supabase.functions.invoke('quant-research-agent', {
+      body: { sessionId, taskId, prompt, equityData, portfolioData: {} },
+      headers: { Authorization: authHeader }
+    });
+
+    if (error) throw error;
+    return data?.analysis || null;
+  } catch (error: any) {
+    console.error('Quant research agent execution failed:', error);
+    await supabase.from('agent_tasks').update({ status: 'failed', error_message: error.message }).eq('id', taskId);
+    return null;
+  }
 }
 
 async function executeRiskAgent(
@@ -372,15 +697,21 @@ async function executeRiskAgent(
   supabase: any,
   authHeader: string
 ): Promise<any> {
-  console.log('Calling risk-management-agent...');
-  
-  const { data, error } = await supabase.functions.invoke('risk-management-agent', {
-    body: { sessionId, taskId, prompt, equityData, strategyData },
-    headers: { Authorization: authHeader }
-  });
+  try {
+    console.log('Calling risk-management-agent...');
 
-  if (error) throw error;
-  return data?.riskAnalysis || null;
+    const { data, error } = await supabase.functions.invoke('risk-management-agent', {
+      body: { sessionId, taskId, prompt, equityData, strategyData },
+      headers: { Authorization: authHeader }
+    });
+
+    if (error) throw error;
+    return data?.riskAnalysis || null;
+  } catch (error: any) {
+    console.error('Risk agent execution failed:', error);
+    await supabase.from('agent_tasks').update({ status: 'failed', error_message: error.message }).eq('id', taskId);
+    return null;
+  }
 }
 
 async function executePortfolioManager(
@@ -408,9 +739,9 @@ async function executePortfolioManager(
         max_tokens: 4096,
         system: PORTFOLIO_MANAGER_PROMPT,
         messages: [
-          { 
-            role: 'user', 
-            content: `Mode: ${mode}\n\n${prompt}\n\nProvide your portfolio management perspective as JSON with: strategy_overview, key_recommendations (array), reasoning, confidence (0-1)` 
+          {
+            role: 'user',
+            content: `Mode: ${mode}\n\n${prompt}\n\nProvide your portfolio management perspective as JSON with: strategy_overview, key_recommendations (array), reasoning, confidence (0-1)`
           }
         ]
       })
@@ -420,7 +751,7 @@ async function executePortfolioManager(
 
     const data = await response.json();
     const content = data.content[0].text;
-    
+
     let result: any;
     try {
       const jsonMatch = content.match(/\{[\s\S]*\}/);
@@ -470,10 +801,15 @@ async function synthesizeResults(
   prompt: string,
   results: {
     equity: any;
-    quant: any;
+    macro: any;
+    sentiment: any;
+    crypto: any;
+    fundamental: any;
+    valuation: any;
     quantResearch: any;
     fixedIncome: any;
     forex: any;
+    quant: any;
     derivatives: any;
     risk: any;
     pm: any;
@@ -515,19 +851,24 @@ async function synthesizeResults(
     };
   } else {
     const tickers = results.equity?.suggested_tickers || ['AAPL', 'MSFT', 'GOOGL', 'NVDA'];
-    
+
     // Incorporate insights from all agents
-    const description = [
+    const descriptionParts = [
       results.pm?.strategy_overview,
+      results.macro ? `Macro: ${results.macro.macroeconomic_outlook}` : null,
+      results.sentiment ? `Sentiment: ${results.sentiment.overall_sentiment}` : null,
+      results.crypto ? `Crypto allocation: ${results.crypto.suggested_allocation}%` : null,
+      results.fundamental ? `Fundamental rating: ${results.fundamental.fundamental_rating}` : null,
+      results.valuation ? `Valuation: ${results.valuation.valuation_rating}` : null,
       results.fixedIncome ? `Fixed Income: ${results.fixedIncome.bond_allocation}% allocation` : null,
       results.forex ? `Currency: ${results.forex.recommendation}` : null,
       results.derivatives ? `Hedging: ${results.derivatives.hedging_approach}` : null,
       results.quantResearch ? `Diversification Score: ${results.quantResearch.diversification_score}/100` : null
-    ].filter(Boolean).join(' | ');
-    
+    ].filter(Boolean);
+
     return {
       name: "Claude-Curated Investment Portfolio",
-      description: description || "Multi-agent portfolio analysis",
+      description: descriptionParts.join(' | ') || "Multi-agent portfolio analysis",
       totalValue: 100000,
       holdings: generateHoldings(tickers, results.equity),
       riskProfile: results.risk?.risk_level || "moderate",
@@ -578,12 +919,12 @@ function generateHoldings(tickers: string[], equityData: any) {
 }
 
 function generateDiversification(fixedIncomeData?: any, quantResearchData?: any) {
-  const equityAllocation = fixedIncomeData?.bond_allocation 
-    ? (100 - fixedIncomeData.bond_allocation) / 100 
+  const equityAllocation = fixedIncomeData?.bond_allocation
+    ? (100 - fixedIncomeData.bond_allocation) / 100
     : 0.70;
-  
-  const bondAllocation = fixedIncomeData?.bond_allocation 
-    ? fixedIncomeData.bond_allocation / 100 
+
+  const bondAllocation = fixedIncomeData?.bond_allocation
+    ? fixedIncomeData.bond_allocation / 100
     : 0.30;
 
   return {

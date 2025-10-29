@@ -29,6 +29,11 @@ interface AgentSession {
 const AGENT_NAMES: Record<string, string> = {
   portfolio_manager: "Portfolio Manager",
   equity: "Equity Research",
+  macro: "Macroeconomic Analysis",
+  sentiment: "Market Sentiment",
+  crypto: "Cryptocurrency",
+  fundamental: "Fundamental Analysis",
+  valuation: "Valuation",
   fixed_income: "Fixed Income",
   forex: "Forex",
   derivatives: "Derivatives",
@@ -40,6 +45,11 @@ const AGENT_NAMES: Record<string, string> = {
 const AGENT_COLORS: Record<string, string> = {
   portfolio_manager: "bg-primary",
   equity: "bg-blue-500",
+  macro: "bg-indigo-500",
+  sentiment: "bg-cyan-500",
+  crypto: "bg-amber-500",
+  fundamental: "bg-emerald-500",
+  valuation: "bg-teal-500",
   fixed_income: "bg-green-500",
   forex: "bg-yellow-500",
   derivatives: "bg-purple-500",

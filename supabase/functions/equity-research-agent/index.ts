@@ -41,15 +41,20 @@ Deno.serve(async (req) => {
     console.log('Equity Research Agent analyzing:', { sessionId, taskId, prompt });
 
     // Update task status to in_progress
-    await supabase
+    const { error: updateStartError } = await supabase
       .from('agent_tasks')
       .update({ status: 'in_progress', started_at: new Date().toISOString() })
       .eq('id', taskId);
 
+    if (updateStartError) {
+      console.error('Failed to update task to in_progress:', updateStartError);
+      throw new Error(`Task status update failed: ${updateStartError.message}`);
+    }
+
     // Extract tickers from prompt or get market overview
     const tickers = extractTickers(prompt);
     let marketData = {};
-    
+
     if (tickers.length > 0) {
       console.log('Fetching data for tickers:', tickers);
       marketData = await fetchMarketData(tickers.slice(0, 5)); // Limit to 5 tickers
@@ -59,7 +64,7 @@ Deno.serve(async (req) => {
     const analysis = await analyzeWithClaude(prompt, marketData);
 
     // Update task with results
-    await supabase
+    const { error: updateCompleteError } = await supabase
       .from('agent_tasks')
       .update({
         status: 'completed',
@@ -69,6 +74,11 @@ Deno.serve(async (req) => {
         completed_at: new Date().toISOString()
       })
       .eq('id', taskId);
+
+    if (updateCompleteError) {
+      console.error('Failed to update task to completed:', updateCompleteError);
+      // Don't throw here since analysis succeeded - just log the error
+    }
 
     return new Response(JSON.stringify({ success: true, analysis }), {
       headers: { ...corsHeaders, 'Content-Type': 'application/json' }
